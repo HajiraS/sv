@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import './App.css'
 
 const SEND_INTERVAL_MS = 500
-const VOTE_WINDOW = 5   // majority-vote over the last 5 predictions
+const VOTE_WINDOW = 5
 
 const LANGUAGES = [
   { code: 'en-IN', label: 'English (India)' },
@@ -19,7 +19,12 @@ function App() {
 
   const [sentenceWords, setSentenceWords] = useState([])
   const [formedSentence, setFormedSentence] = useState(null)
-  const [forming, setForming] = useState(false)
+  const [generatingSentence, setGeneratingSentence] = useState(false)
+  const [sentenceError, setSentenceError] = useState(null)
+
+  const [generatingSpeech, setGeneratingSpeech] = useState(false)
+  const [speechError, setSpeechError] = useState(null)
+
   const [languageCode, setLanguageCode] = useState('en-IN')
 
   const recentPreds = useRef([])
@@ -52,22 +57,29 @@ function App() {
         const majority = Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0]
         setStablePrediction(majority)
 
-        // Only append to the sentence buffer when the majority-vote word
-        // actually changes - otherwise holding one sign for a few seconds
-        // would push it into the buffer a dozen times.
         if (majority !== lastAppendedWord.current) {
           lastAppendedWord.current = majority
           setSentenceWords(prev => [...prev, majority])
         }
       }
 
-      if (data.type === 'sentence') {
-        setForming(false)
+      if (data.type === 'sentence_result') {
+        setGeneratingSentence(false)
         if (data.status !== 'success') {
-          console.error('Sentence formation failed:', data.message)
+          setSentenceError(data.message)
           return
         }
+        setSentenceError(null)
         setFormedSentence(data.sentence)
+      }
+
+      if (data.type === 'speech_result') {
+        setGeneratingSpeech(false)
+        if (data.status !== 'success') {
+          setSpeechError(data.message)
+          return
+        }
+        setSpeechError(null)
         if (audioRef.current) {
           audioRef.current.src = `data:audio/mp3;base64,${data.audio_base64}`
           audioRef.current.play()
@@ -91,18 +103,11 @@ function App() {
     const interval = setInterval(() => {
       const video = videoRef.current
       const canvas = canvasRef.current
-
-      // readyState >= 2 (HAVE_CURRENT_DATA) means the video actually has a
-      // decoded frame to draw. Without this check, the interval can fire
-      // before the webcam stream is ready, producing a 0x0 or empty canvas
-      // that toDataURL turns into a JPEG the backend's PIL.Image.open() can't
-      // parse - that's the "Failed to decode frame" error.
       if (
         ws.current?.readyState === WebSocket.OPEN &&
         video && canvas &&
         video.readyState >= 2 &&
-        video.videoWidth > 0 &&
-        video.videoHeight > 0
+        video.videoWidth > 0 && video.videoHeight > 0
       ) {
         canvas.width = video.videoWidth
         canvas.height = video.videoHeight
@@ -114,13 +119,27 @@ function App() {
     return () => clearInterval(interval)
   }, [])
 
-  const handleFormSentence = () => {
+  // Button 1: LLM only - generates and displays the sentence, no audio yet
+  const handleGetSentence = () => {
     if (ws.current?.readyState !== WebSocket.OPEN || sentenceWords.length === 0) return
-    setForming(true)
+    setGeneratingSentence(true)
+    setSentenceError(null)
     setFormedSentence(null)
     ws.current.send(JSON.stringify({
-      type: 'form_sentence',
+      type: 'get_sentence',
       words: sentenceWords,
+      language_code: languageCode,
+    }))
+  }
+
+  // Button 2: TTS only - uses the already-displayed sentence, no LLM call
+  const handleGetSpeech = () => {
+    if (ws.current?.readyState !== WebSocket.OPEN || !formedSentence) return
+    setGeneratingSpeech(true)
+    setSpeechError(null)
+    ws.current.send(JSON.stringify({
+      type: 'get_speech',
+      text: formedSentence,
       language_code: languageCode,
     }))
   }
@@ -128,6 +147,8 @@ function App() {
   const handleClear = () => {
     setSentenceWords([])
     setFormedSentence(null)
+    setSentenceError(null)
+    setSpeechError(null)
     lastAppendedWord.current = null
   }
 
@@ -164,18 +185,27 @@ function App() {
           ))}
         </select>
 
-        <button onClick={handleFormSentence} disabled={forming || sentenceWords.length === 0}>
-          {forming ? 'Forming...' : 'Form Sentence'}
-        </button>
-        <button onClick={handleClear}>Clear</button>
+        <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
+          <button onClick={handleGetSentence} disabled={generatingSentence || sentenceWords.length === 0}>
+            {generatingSentence ? 'Generating...' : '1. Get Sentence (text)'}
+          </button>
 
-        {/* Always mounted (just hidden) so audioRef.current exists before the
-            first 'sentence' message arrives - conditionally rendering this
-            with formedSentence && ... would make the ref null on first use. */}
-        <div style={{ marginTop: 12, display: formedSentence ? 'block' : 'none' }}>
-          <p><strong>{formedSentence}</strong></p>
-          <audio ref={audioRef} controls />
+          <button onClick={handleGetSpeech} disabled={generatingSpeech || !formedSentence}>
+            {generatingSpeech ? 'Synthesizing...' : '2. Get Speech (audio)'}
+          </button>
+
+          <button onClick={handleClear}>Clear</button>
         </div>
+
+        {sentenceError && <p style={{ color: 'red' }}>Sentence error: {sentenceError}</p>}
+        {speechError && <p style={{ color: 'red' }}>Speech error: {speechError}</p>}
+
+        {formedSentence && (
+          <div style={{ marginTop: 12 }}>
+            <p><strong>{formedSentence}</strong></p>
+            <audio ref={audioRef} controls />
+          </div>
+        )}
       </div>
     </div>
   )
