@@ -12,10 +12,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image
 from ultralytics import YOLO
 
-# These are only needed for the "Form Sentence" (LLM + TTS) feature. Importing
-# them inside a try/except means the recognition pipeline still works even if
-# these packages aren't installed yet - you'll only get an error if you
-# actually try to use the sentence-formation feature.
 try:
     from groq import Groq
     import edge_tts
@@ -23,7 +19,7 @@ except ImportError as e:
     Groq = None
     edge_tts = None
     print(f"[warning] LLM/TTS packages not installed yet ({e}) - "
-          "recognition will work, but 'Form Sentence' will fail until you "
+          "recognition will work, but sentence/speech features will fail until you "
           "run: pip install groq edge-tts")
 
 app = FastAPI(title="ISL Backend")
@@ -36,20 +32,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- Loaded once at startup, not per-request/per-message ---
 model = YOLO("models/best.onnx", task="classify")
 
-# Created lazily (on first actual use) rather than at import time, so the
-# recognition pipeline works independently of whether GROQ_API_KEY is set yet
-# - only clicking "Form Sentence" requires it. edge-tts needs no client or
-# credentials at all - it's called directly, no setup required.
 _groq_client = None
-
-# Free-tier hosted model via Groq - https://console.groq.com/docs/models
 SENTENCE_MODEL = "llama-3.3-70b-versatile"
 
-# edge-tts voice names per language - see https://github.com/rany2/edge-tts
-# (run `edge-tts --list-voices` to see the full catalog / alternatives)
 EDGE_VOICES = {
     "en-IN": "en-IN-NeerjaNeural",
     "hi-IN": "hi-IN-SwaraNeural",
@@ -57,15 +44,6 @@ EDGE_VOICES = {
     "ta-IN": "ta-IN-PallaviNeural",
 }
 
-
-def get_groq_client():
-    global _groq_client
-    if _groq_client is None:
-        _groq_client = Groq()  # reads GROQ_API_KEY from env
-    return _groq_client
-
-
-# Human-readable names for the prompt - the LLM needs "Hindi", not "hi-IN"
 LANGUAGE_NAMES = {
     "en-IN": "English",
     "hi-IN": "Hindi",
@@ -74,9 +52,14 @@ LANGUAGE_NAMES = {
 }
 
 
+def get_groq_client():
+    global _groq_client
+    if _groq_client is None:
+        _groq_client = Groq()
+    return _groq_client
+
+
 def words_to_sentence(word_sequence: list[str], language_code: str = "en-IN") -> str:
-    """Turn an ordered list of recognized ISL sign-words into one natural sentence,
-    written directly in the target language - not translated after the fact."""
     language_name = LANGUAGE_NAMES.get(language_code, "English")
     prompt = (
         f"Convert these signed words (in order) into one natural, grammatically "
@@ -91,13 +74,8 @@ def words_to_sentence(word_sequence: list[str], language_code: str = "en-IN") ->
     )
     return response.choices[0].message.content.strip()
 
-async def synthesize_speech(text: str, language_code: str = "en-IN") -> bytes:
-    """Return raw MP3 bytes for the given text/language, using edge-tts.
 
-    Unlike the Google Cloud version, this is natively async (edge-tts streams
-    audio over a websocket internally) so it's awaited directly rather than
-    run through asyncio.to_thread.
-    """
+async def synthesize_speech(text: str, language_code: str = "en-IN") -> bytes:
     voice = EDGE_VOICES.get(language_code, EDGE_VOICES["en-IN"])
     communicate = edge_tts.Communicate(text, voice)
 
@@ -114,6 +92,8 @@ def root():
     return {"message": "ISL Backend is running"}
 
 
+# ONE route definition only - this was previously duplicated, which caused the
+# old (broken) handler to silently shadow this one.
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
@@ -136,8 +116,10 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if msg_type == "frame":
                 await handle_frame(websocket, message)
-            elif msg_type == "form_sentence":
-                await handle_form_sentence(websocket, message)
+            elif msg_type == "get_sentence":
+                await handle_get_sentence(websocket, message)
+            elif msg_type == "get_speech":
+                await handle_get_speech(websocket, message)
             else:
                 await websocket.send_text(json.dumps({
                     "status": "error",
@@ -149,7 +131,6 @@ async def websocket_endpoint(websocket: WebSocket):
 
 
 async def handle_frame(websocket: WebSocket, message: dict):
-    """Per-frame sign recognition - same logic as before, now under type='frame'."""
     data_url = message.get("data", "")
 
     try:
@@ -157,12 +138,7 @@ async def handle_frame(websocket: WebSocket, message: dict):
         image_bytes = base64.b64decode(encoded)
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
     except Exception as e:
-        print(
-            "Failed to decode frame:", e,
-            "| header:", data_url[:40],
-            "| total data_url length:", len(data_url),
-            "| decoded byte count:", len(image_bytes) if 'image_bytes' in dir() else 'N/A',
-        )
+        print("Failed to decode frame:", e)
         return
 
     try:
@@ -185,31 +161,45 @@ async def handle_frame(websocket: WebSocket, message: dict):
     await websocket.send_text(json.dumps(response))
 
 
-async def handle_form_sentence(websocket: WebSocket, message: dict):
-    """Word buffer -> LLM grammar correction (in target language) -> TTS audio."""
+async def handle_get_sentence(websocket: WebSocket, message: dict):
     words = message.get("words", [])
     language_code = message.get("language_code", "en-IN")
 
     if not words:
         await websocket.send_text(json.dumps({
-            "type": "sentence",
-            "status": "error",
-            "message": "No words provided.",
+            "type": "sentence_result", "status": "error", "message": "No words provided.",
         }))
         return
 
     try:
         sentence = await asyncio.to_thread(words_to_sentence, words, language_code)
-        audio_bytes = await synthesize_speech(sentence, language_code)
+        response = {"type": "sentence_result", "status": "success", "sentence": sentence}
+    except Exception as e:
+        print("Sentence generation failed:", e)
+        response = {"type": "sentence_result", "status": "error", "message": str(e)}
 
+    await websocket.send_text(json.dumps(response))
+
+
+async def handle_get_speech(websocket: WebSocket, message: dict):
+    text = message.get("text", "")
+    language_code = message.get("language_code", "en-IN")
+
+    if not text:
+        await websocket.send_text(json.dumps({
+            "type": "speech_result", "status": "error", "message": "No text provided.",
+        }))
+        return
+
+    try:
+        audio_bytes = await synthesize_speech(text, language_code)
         response = {
-            "type": "sentence",
+            "type": "speech_result",
             "status": "success",
-            "sentence": sentence,
             "audio_base64": base64.b64encode(audio_bytes).decode("utf-8"),
         }
     except Exception as e:
-        print("Sentence formation failed:", e)
-        response = {"type": "sentence", "status": "error", "message": str(e)}
+        print("Speech synthesis failed:", e)
+        response = {"type": "speech_result", "status": "error", "message": str(e)}
 
     await websocket.send_text(json.dumps(response))
