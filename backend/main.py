@@ -40,15 +40,27 @@ SENTENCE_MODEL = "llama-3.3-70b-versatile"
 EDGE_VOICES = {
     "en-IN": "en-IN-NeerjaNeural",
     "hi-IN": "hi-IN-SwaraNeural",
-    "kn-IN": "kn-IN-SapnaNeural",
+    "bn-IN": "bn-IN-TanishaaNeural",
     "ta-IN": "ta-IN-PallaviNeural",
+    "te-IN": "te-IN-ShrutiNeural",
+    "kn-IN": "kn-IN-SapnaNeural",
+    "ml-IN": "ml-IN-SobhanaNeural",
+    "mr-IN": "mr-IN-AarohiNeural",
+    "gu-IN": "gu-IN-DhwaniNeural",
+    "ur-IN": "ur-IN-GulNeural",
 }
 
 LANGUAGE_NAMES = {
     "en-IN": "English",
     "hi-IN": "Hindi",
-    "kn-IN": "Kannada",
+    "bn-IN": "Bengali",
     "ta-IN": "Tamil",
+    "te-IN": "Telugu",
+    "kn-IN": "Kannada",
+    "ml-IN": "Malayalam",
+    "mr-IN": "Marathi",
+    "gu-IN": "Gujarati",
+    "ur-IN": "Urdu",
 }
 
 
