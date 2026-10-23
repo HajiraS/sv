@@ -26,40 +26,40 @@ SignVerse bridges the communication gap for the Deaf and hard-of-hearing communi
 
 ## Architecture
 
+## Architecture
+
 ```mermaid
 flowchart TB
-    subgraph Client["🖥️ Frontend (React + Vite)"]
+    subgraph Client["Frontend - React + Vite"]
         CAM[Webcam Stream]
-        CANVAS[Canvas Frame Capture<br/>every 500 ms]
+        CANVAS["Canvas Frame Capture<br/>every 500 ms"]
         UI[Translation Studio UI]
         AUDIO[Audio Player]
-        VOTE[Majority Vote Buffer<br/>window = 5]
+        VOTE["Majority Vote Buffer<br/>window = 5"]
     end
 
-    subgraph Server["⚡ Backend (FastAPI + WebSocket)"]
-        WS[/ws endpoint/]
-        DECODE[Base64 → PIL → NumPy]
-        YOLO[YOLOv8 Classification<br/>best.onnx]
-        SENT[Sentence Builder<br/>Groq Llama-3.3-70B]
-        TTS[Edge-TTS<br/>Neural Voices]
+    subgraph Server["Backend - FastAPI + WebSocket"]
+        WS["/ws endpoint"]
+        DECODE["Base64 → PIL → NumPy"]
+        YOLO["YOLOv8 Classification<br/>best.onnx"]
+        SENT["Sentence Builder<br/>Groq Llama-3.3-70B"]
+        TTS["Edge-TTS<br/>Neural Voices"]
     end
 
     CAM --> CANVAS
-    CANVAS -->|JSON {type: frame, data: dataURL}| WS
+    CANVAS -->|"frame JSON"| WS
     WS --> DECODE --> YOLO
-    YOLO -->|prediction + confidence| WS
-    WS -->|prediction| VOTE
-    VOTE -->|stable word| UI
+    YOLO -->|"prediction + confidence"| WS
+    WS -->|"prediction"| VOTE
+    VOTE -->|"stable word"| UI
 
-    UI -->|{type: get_sentence, words, language}| WS
+    UI -->|"get_sentence"| WS
     WS --> SENT
-    SENT -->|natural sentence| UI
+    SENT -->|"natural sentence"| UI
 
-    UI -->|{type: get_speech, text, language}| WS
+    UI -->|"get_speech"| WS
     WS --> TTS
-    TTS -->|audio base64| AUDIO
-High-level Data Flow
-
+    TTS -->|"audio base64"| AUDIO
 
 
 
